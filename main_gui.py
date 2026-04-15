@@ -5,6 +5,7 @@ import random
 import time
 from motor_juego import MotorTrivia
 from jugador import GestorJugador
+from generador_ia import generar_preguntas_por_tema
 
 # --- INICIALIZACIÓN ---
 pygame.init()
@@ -57,16 +58,17 @@ colores_actuales = COLORES_BASE.copy()
 def actualizar_fuentes():
     global fuente_p, fuente_stats, fuente_go, fuente_expl, fuente_input
     escala = min(ANCHO, ALTO) / 600.0
-    fuente_p = pygame.font.SysFont("Arial", max(12, int(24 * escala)), bold=True)
+    fuente_p = pygame.font.SysFont("Consolas", max(12, int(24 * escala)), bold=True)
     fuente_stats = pygame.font.SysFont("Consolas", max(10, int(18 * escala)), bold=True)
     fuente_go = pygame.font.SysFont("Impact", max(20, int(80 * escala)))
-    fuente_expl = pygame.font.SysFont("Arial", max(10, int(18 * escala)), italic=True)
-    fuente_input = pygame.font.SysFont("Arial", max(12, int(22 * escala)))
+    fuente_expl = pygame.font.SysFont("Consolas", max(10, int(18 * escala)), italic=True)
+    fuente_input = pygame.font.SysFont("Consolas", max(12, int(22 * escala)))
 
 actualizar_fuentes()
 
 # --- OBJETOS Y ESTADO ---
-motor = MotorTrivia("preguntas.json")
+archivo_actual = "preguntas.json" # Variable para recordar el archivo en uso
+motor = MotorTrivia(archivo_actual)
 jugador = GestorJugador()
 estado = "INICIO"
 modo_juego = "SOLO"          
@@ -102,7 +104,7 @@ rect_modo_normal = rect_modo_master = pygame.Rect(0,0,0,0)
 # --- FUNCIONES RENDER ---
 def dibujar_ruleta(x, y, radio, angulo_offset):
     escala = min(ANCHO, ALTO) / 600.0
-    fuente_cat = pygame.font.SysFont("Arial", max(8, int(12 * escala)), bold=True)
+    fuente_cat = pygame.font.SysFont("Consolas", max(7, int(12 * escala)), bold=True)
     
     num_secciones = len(categorias_actuales)
     angulo_seccion = 360 / num_secciones
@@ -165,10 +167,16 @@ def dividir_texto(texto, fuente, ancho_max):
     return lineas
 
 def iniciar_juego():
-    global estado, jugador, lista_jugadores, indice_jugador_actual, categorias_actuales, colores_actuales
+    global estado, jugador, lista_jugadores, indice_jugador_actual, categorias_actuales, colores_actuales, motor
+    
+    # IMPORTANTE: Re-instanciar el motor con el último archivo usado (sea el de la IA o el base)
+    motor = MotorTrivia(archivo_actual) 
+    
     if modo_juego == "SOLO":
         jugador = GestorJugador()
-        categorias_actuales = CATEGORIAS_BASE.copy()
+        # Si el motor tiene categorías personalizadas de la IA, las usamos
+        nuevas_cats = list(motor.preguntas.keys())
+        categorias_actuales = nuevas_cats[:6] + ["Comodín"]
         colores_actuales = COLORES_BASE.copy()
     else:
         lista_jugadores = [GestorJugador() for _ in range(cant_jugadores)]
@@ -263,11 +271,40 @@ while True:
             
             elif estado == "CONFIG_TEMA":
                 if evento.key == pygame.K_RETURN and tema_personalizado.strip() != "":
-                    estado = "RULETA"
+                    # --- PANTALLA DE CARGA ---
+                    pantalla.fill((20, 20, 40))
+                    txt_loading = fuente_p.render(f"Generando: {tema_personalizado}...", True, AMARILLO)
+                    pantalla.blit(txt_loading, (ANCHO//2 - txt_loading.get_width()//2, ALTO//2))
+                    pygame.display.flip()
+                    
+                    # --- LLAMADA A GEMINI ---
+                    exito, nuevo_archivo = generar_preguntas_por_tema(tema_personalizado, "AIzaSyCj0HHW7mUxwOvpxJCPy4j4Qwz0MDxpQEE")
+                    
+                    if exito:
+                        archivo_actual = nuevo_archivo # GUARDAMOS LA RUTA
+                        motor = MotorTrivia(archivo_actual) 
+                        
+                        # Ahora extraemos las categorías del nuevo motor
+                        nuevas_cats = list(motor.preguntas.keys())
+                        categorias_actuales = nuevas_cats[:6]
+                        
+                        while len(categorias_actuales) < 6:
+                            categorias_actuales.append("General")
+                        
+                        if modo_juego == "SOLO":
+                            categorias_actuales.append("Comodín")
+                        else:
+                            categorias_actuales.append("Pierde Turno")
+                            
+                        estado = "RULETA"
+                    else:
+                        # Si la API falla, podrías volver al inicio o mostrar un error
+                        estado = "INICIO"
+
                 elif evento.key == pygame.K_BACKSPACE:
                     tema_personalizado = tema_personalizado[:-1]
                 else:
-                    if len(tema_personalizado) < 30 and evento.unicode.isprintable():
+                    if evento.unicode.isprintable() and len(tema_personalizado) < 25:
                         tema_personalizado += evento.unicode
 
             elif estado == "PREGUNTA":
@@ -423,6 +460,9 @@ while True:
             dibujar_stats()
 
     elif estado == "PREGUNTA":
+        if pregunta_actual is None:
+            estado = "RULETA"
+            continue
         t_r = max(0, tiempo_limite - (pygame.time.get_ticks() - tiempo_inicio_pregunta - tiempo_pausa_total) // 1000)
         if t_r <= 0: 
             jugador.registrar_fallo()
@@ -435,12 +475,12 @@ while True:
         pygame.draw.rect(pantalla, BLANCO, rect_f, border_radius=20)
         
         f_size = max(10, int(24 * (min(ANCHO, ALTO) / 600.0)))
-        f_pregunta = pygame.font.SysFont("Arial", f_size, bold=True)
+        f_pregunta = pygame.font.SysFont("Consolas", f_size, bold=True)
         lineas = dividir_texto(pregunta_actual['pregunta'], f_pregunta, int(an_c * 0.9))
         
         if len(lineas) * (f_size + 5) > al_c * 0.4:
             f_size = int(f_size * 0.75)
-            f_pregunta = pygame.font.SysFont("Arial", f_size, bold=True)
+            f_pregunta = pygame.font.SysFont("Consolas", f_size, bold=True)
             lineas = dividir_texto(pregunta_actual['pregunta'], f_pregunta, int(an_c * 0.9))
 
         txt_t = fuente_stats.render(f"TIEMPO: {t_r}s", True, ROJO if t_r < 5 else (30,30,30))
